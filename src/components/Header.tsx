@@ -23,6 +23,7 @@ export function Header({ user }: { user?: UserEntity | null }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { logout } = useAuth();
+
   const isMyPosts = location.pathname.startsWith(paths.myPosts());
   const isPosts = location.pathname === paths.posts();
   const isChat = location.pathname === paths.chat() || location.pathname.startsWith(`${paths.chat()}/`);

@@ -60,9 +60,11 @@ export default function PostsPage() {
   // A too-short `q` (e.g. typed straight into the URL) skips the search entirely instead of
   // sending a query the backend would reject or match too broadly.
   function searchPosts(input: SearchPostsInput): Promise<SearchPostsResult> {
-    return isQueryTooShort
-      ? Promise.resolve({ items: [], nextCursor: null })
-      : searchPostsQuery(token ?? undefined, input);
+    if (isQueryTooShort) {
+      return Promise.resolve({ items: [], nextCursor: null });
+    }
+
+    return searchPostsQuery(token ?? undefined, input);
   }
 
   async function runSearch(input: SearchPostsInput, append: boolean) {
@@ -70,54 +72,61 @@ export default function PostsPage() {
     try {
       const result = await searchPosts(input);
       if (activeRequestKey.current !== key) return;
+
       setItems((prev) => (append ? [...prev, ...result.items] : result.items));
       setNextCursor(result.nextCursor);
     } catch (searchError: unknown) {
       if (activeRequestKey.current !== key) return;
+
       setError(errorMessage(searchError, 'Could not load posts.'));
     }
   }
 
   useEffect(() => {
     activeRequestKey.current = requestKey;
+
     setError(undefined);
     setIsSearching(true);
+
     runSearch(baseInput, false).finally(() => {
       if (activeRequestKey.current === requestKey) setIsSearching(false);
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestKey]);
 
   const refetch = useCallback(() => {
     void runSearch(baseInput, false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestKey]);
 
   const canLoadMore = Boolean(nextCursor) && !isLoadingMore && !isSearching;
   const loadMore = useCallback(() => {
     if (!nextCursor || isLoadingMore) return;
+
     setIsLoadingMore(true);
     runSearch({ ...baseInput, cursor: nextCursor }, true).finally(() => setIsLoadingMore(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nextCursor, isLoadingMore, requestKey]);
   const sentinelRef = useInfiniteScroll(loadMore, canLoadMore);
 
   function handleFilterSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
     if (isSearchDisabled) return;
+
     const formData = new FormData(event.currentTarget);
     const nextParams = new URLSearchParams();
     const newQ = String(formData.get('q') ?? '');
     const newFrom = String(formData.get('from') ?? '');
     const newTo = String(formData.get('to') ?? '');
     const newMaxReading = String(formData.get('maxReading') ?? '');
+
     if (newQ) nextParams.set('q', newQ);
     if (newFrom) nextParams.set('from', newFrom);
     if (newTo) nextParams.set('to', newTo);
     if (newMaxReading) nextParams.set('maxReading', newMaxReading);
+
     for (const value of formData.getAll('category')) {
       nextParams.append('category', String(value));
     }
+
     setSearchParams(nextParams);
   }
 
