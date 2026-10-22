@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { useMutation, useQuery } from '@apollo/client/react';
 
-import { postQuery, incrementPostViewCountMutation } from '../lib/graphql/posts';
-import { commentsByPostQuery } from '../lib/graphql/comments';
+import { CommentsByPostDocument, IncrementPostViewCountDocument, PostDocument } from '../graphql/__generated__/graphql';
 import { Icons } from '../components/Icons';
 import { PostAuthorMeta } from '../components/PostAuthorMeta';
 import { CategoryList } from '../components/CategoryList';
@@ -12,7 +12,7 @@ import { CommentForm } from '../components/CommentForm';
 import { Card } from '../components/Card';
 import { ErrorMessage, PageSkeleton } from '../components/PageStatus';
 import { useAuth } from '../context/AuthContext';
-import { useQuery } from '../hooks/useQuery';
+import { errorMessage } from '../lib/error-message';
 import { paths } from '../lib/paths';
 
 const backLink = (
@@ -26,27 +26,35 @@ const backLink = (
 );
 
 export default function PostDetailPage() {
-  const { token, user } = useAuth();
+  const { user } = useAuth();
   const { postId = '' } = useParams();
-  const viewer = token ?? undefined;
 
-  // Post and comments load in parallel and independently - the back link renders immediately.
-  const { data: post, error: postError } = useQuery(`post:${postId}:${token}`, () => postQuery(viewer, postId));
-  const {
-    data: comments,
-    error: commentsError,
-    setData: setComments,
-    refetch: refetchComments,
-  } = useQuery(`comments:${postId}:${token}`, () => commentsByPostQuery(postId, viewer));
+  // Post and comments load in parallel and independently - the back link renders immediately. A post
+  // opened from the feed is already in the cache (see the `post` cache redirect), so it renders
+  // without waiting for the network.
+  const { data: postData, error: postQueryError } = useQuery(PostDocument, { variables: { id: postId } });
+  const { data: commentsData, error: commentsQueryError } = useQuery(CommentsByPostDocument, {
+    variables: { postId },
+    fetchPolicy: 'cache-and-network',
+  });
+  const [incrementViewCount] = useMutation(IncrementPostViewCountDocument);
 
-  // One view per post visit - kept out of the data queries so logging in on this page (which changes
-  // the token) doesn't count a second view, and guarded so StrictMode's effect re-run doesn't either.
+  const post = postData?.post;
+  const comments = commentsData?.commentsByPost;
+  const postError = postQueryError && errorMessage(postQueryError, 'Could not load the post.');
+  const commentsError = commentsQueryError && errorMessage(commentsQueryError, 'Could not load comments.');
+
+  // One view per post visit - kept out of the data queries so logging in on this page doesn't count
+  // a second view, and guarded so StrictMode's effect re-run doesn't either. The mutation returns
+  // the new `viewCount`, which Apollo writes into the cached post.
   const countedPostId = useRef<string | null>(null);
   useEffect(() => {
-    if (countedPostId.current === postId) return;
+    if (countedPostId.current === postId) {
+      return;
+    }
     countedPostId.current = postId;
-    incrementPostViewCountMutation(postId).catch(() => {});
-  }, [postId]);
+    incrementViewCount({ variables: { id: postId } }).catch(() => {});
+  }, [postId, incrementViewCount]);
 
   if (postError) {
     return (
@@ -106,17 +114,12 @@ export default function PostDetailPage() {
           isOwner={isOwner}
           status={post.status}
           paymentStatus={post.paymentStatus}
+          navigateAfterDelete
         />
       </Card>
 
       <Card className="p-6 sm:p-8 space-y-4">
-        {user && !isOwner && (
-          <CommentForm
-            postId={post.id}
-            submitLabel="Post Comment"
-            onSuccess={(comment) => setComments((prev) => [...(prev ?? []), comment])}
-          />
-        )}
+        {user && !isOwner && <CommentForm postId={post.id} submitLabel="Post Comment" />}
 
         {!user && (
           <p className="text-sm text-slate-500">
@@ -130,12 +133,7 @@ export default function PostDetailPage() {
         {commentsError ? (
           <ErrorMessage message={commentsError} />
         ) : comments ? (
-          <CommentList
-            comments={comments}
-            postId={post.id}
-            currentUserId={user?.id}
-            onCommentChanged={refetchComments}
-          />
+          <CommentList comments={comments} postId={post.id} currentUserId={user?.id} />
         ) : (
           <p className="text-sm text-slate-400">Loading comments…</p>
         )}

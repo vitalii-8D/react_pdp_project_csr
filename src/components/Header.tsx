@@ -30,7 +30,7 @@ export function Header({ user }: { user?: UserEntity | null }) {
   const isChatV2 = location.pathname.startsWith(paths.chatV2());
   const isUsers = location.pathname.startsWith(paths.users());
   const isAnalytics = location.pathname.startsWith(paths.analytics());
-  const isAdmin = user?.role === UserRole.ADMIN;
+  const isAdmin = user?.role === UserRole.Admin;
   const loginHref = paths.login(location.pathname + location.search);
 
   function handleLogout() {

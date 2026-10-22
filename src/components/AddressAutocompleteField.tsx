@@ -45,10 +45,14 @@ export function AddressAutocompleteField({
     const timeout = setTimeout(async () => {
       try {
         const results = await geocodeSearch(trimmedCity);
-        if (!cancelled) setSuggestions(results);
+        if (!cancelled) {
+          setSuggestions(results);
+        }
       } catch {
         // Suggestions are optional - a failed lookup just leaves the free-text field as is.
-        if (!cancelled) setSuggestions([]);
+        if (!cancelled) {
+          setSuggestions([]);
+        }
       }
     }, DEBOUNCE_MS);
 

@@ -1,20 +1,29 @@
+import { skipToken, useQuery } from '@apollo/client/react';
 import { useParams } from 'react-router-dom';
 
 import { useChatRoom } from '../hooks/useChatRoom';
-import { chatRoomMessagesQuery } from '../lib/graphql/chat';
+import { ChatRoomMessagesDocument } from '../graphql/__generated__/graphql';
 import { SERVER_URL } from '../lib/config';
+import { errorMessage } from '../lib/error-message';
 import { ChatWindow } from '../components/ChatWindow';
 import { ErrorMessage, PageSkeleton } from '../components/PageStatus';
 
 export default function ChatRoomPage() {
   const { roomId } = useParams<{ roomId: string }>();
-  const { token, room, messages, error, currentUserId, isAdmin } = useChatRoom(roomId, chatRoomMessagesQuery);
+  const { token, room, error, currentUserId, isAdmin } = useChatRoom(roomId);
+  // History always comes from this HTTP query: the socket's `joinedRoom` payload also carries
+  // messages, but the backend loads them without attachments. `network-only` because ChatWindow
+  // only reads it as initial state - later messages arrive over the socket, not into the cache.
+  const { data: messagesData, error: messagesError } = useQuery(
+    ChatRoomMessagesDocument,
+    roomId ? { variables: { roomId }, fetchPolicy: 'network-only' } : skipToken,
+  );
 
-  if (error) {
-    return <ErrorMessage message={error} />;
+  if (error || messagesError) {
+    return <ErrorMessage message={error ?? errorMessage(messagesError, 'Could not load messages.')} />;
   }
 
-  if (!room || !token || !currentUserId) {
+  if (!room || !messagesData || !token || !currentUserId) {
     return <PageSkeleton />;
   }
 
@@ -26,7 +35,7 @@ export default function ChatRoomPage() {
       socketUrl={SERVER_URL}
       token={token}
       room={room}
-      messages={messages}
+      messages={messagesData.chatRoomMessages}
       currentUserId={currentUserId}
       isAdmin={isAdmin}
     />

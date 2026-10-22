@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useMutation, useQuery } from '@apollo/client/react';
 
 import { useAuth } from '../context/AuthContext';
-import { chatRoomsQuery, myDirectMessageRoomsQuery, createChatRoomMutation } from '../lib/graphql/chat';
+import { ChatRoomFieldsFragmentDoc, ChatRoomsDocument, CreateChatRoomDocument } from '../graphql/__generated__/graphql';
 import { ChatFormField } from '../enums/chat-form-field.enum';
 import { UserRole } from '../enums/user-role.enum';
-import { useQuery } from '../hooks/useQuery';
 import { errorMessage } from '../lib/error-message';
 import { Card } from './Card';
 import { Button } from './Button';
@@ -26,21 +26,21 @@ interface ChatRoomListProps {
 // render an identical room list / DM search / room-creation form over the same rooms, differing
 // only in copy and the room link target.
 export function ChatRoomList({ title, subtitle, roomPath, preloadRoom, formIdPrefix }: ChatRoomListProps) {
-  const { token, user } = useAuth();
-  const {
-    data,
-    error: loadError,
-    setData,
-  } = useQuery(token ? 'chat-rooms' : null, () =>
-    Promise.all([chatRoomsQuery(token ?? ''), myDirectMessageRoomsQuery(token ?? '')]),
-  );
+  const { user } = useAuth();
+  // One request for both lists (`chatRooms` + `myDirectMessageRooms` are two root fields of the
+  // same query). `cache-and-network` shows the cached rooms at once and picks up new ones.
+  const { data, error: queryError } = useQuery(ChatRoomsDocument, { fetchPolicy: 'cache-and-network' });
+  const loadError = queryError && errorMessage(queryError, 'Could not load chat rooms.');
+  const [createChatRoom] = useMutation(CreateChatRoomDocument);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
-  const isAdmin = user?.role === UserRole.ADMIN;
+  const isAdmin = user?.role === UserRole.Admin;
 
   async function handleCreateRoom(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || !isAdmin) return;
+    if (!isAdmin) {
+      return;
+    }
 
     const form = event.currentTarget;
     const formData = new FormData(form);
@@ -50,11 +50,33 @@ export function ChatRoomList({ title, subtitle, roomPath, preloadRoom, formIdPre
     setPending(true);
     setError(undefined);
     try {
-      const room = await createChatRoomMutation(token, {
-        name,
-        ...(description && { description }),
+      await createChatRoom({
+        variables: { createRoomInput: { name, ...(description && { description }) } },
+        // Add the new room to the cached `chatRooms` list - writeFragment normalizes it and returns
+        // the reference to append.
+        update(cache, { data: created }) {
+          if (!created) {
+            return;
+          }
+          cache.modify({
+            fields: {
+              chatRooms(existing, { readField }) {
+                const roomRef = cache.writeFragment({
+                  data: created.createChatRoom,
+                  fragment: ChatRoomFieldsFragmentDoc,
+                  fragmentName: 'ChatRoomFields',
+                });
+                const list = existing as readonly { __ref: string }[];
+                if (!roomRef || list.some((ref) => readField('id', ref) === created.createChatRoom.id)) {
+                  return list;
+                }
+
+                return [...list, roomRef];
+              },
+            },
+          });
+        },
       });
-      setData((prev) => prev && [[...prev[0], room], prev[1]]);
       form.reset();
     } catch (submitError) {
       setError(errorMessage(submitError, 'Could not create the room.'));
@@ -67,7 +89,8 @@ export function ChatRoomList({ title, subtitle, roomPath, preloadRoom, formIdPre
     return null;
   }
 
-  const [rooms, directRooms] = data ?? [[], []];
+  const rooms = data?.chatRooms ?? [];
+  const directRooms = data?.myDirectMessageRooms ?? [];
 
   return (
     <div className="space-y-6">
@@ -108,6 +131,7 @@ export function ChatRoomList({ title, subtitle, roomPath, preloadRoom, formIdPre
           <div className="space-y-3">
             {directRooms.map((room) => {
               const otherParticipant = room.participants.find((participant) => participant.id !== user.id);
+
               return (
                 <Link key={room.id} to={roomPath(room.id)} onMouseEnter={preloadRoom} onFocus={preloadRoom}>
                   <Card className="p-4 hover:border-blue-200 hover:shadow-md transition-all">

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { NetworkStatus } from '@apollo/client';
+import { skipToken, useQuery } from '@apollo/client/react';
 
-import { searchPostsQuery } from '../lib/graphql/posts';
-import { categoriesQuery } from '../lib/graphql/categories';
+import { CategoriesDocument, SearchPostsDocument } from '../graphql/__generated__/graphql';
 import { PostCard } from '../components/PostCard';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
@@ -10,10 +11,9 @@ import { TextField } from '../components/TextField';
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
 import { ErrorMessage, PageSkeleton } from '../components/PageStatus';
 import { useAuth } from '../context/AuthContext';
-import { useQuery } from '../hooks/useQuery';
 import { errorMessage } from '../lib/error-message';
 import { MIN_QUERY_LENGTH } from '../lib/search-constants';
-import type { PostEntity, SearchPostsInput, SearchPostsResult } from '../lib/types';
+import type { SearchPostsInput } from '../lib/types';
 
 const READING_TIME_BUCKETS = [
   { label: 'Any length', value: '' },
@@ -22,7 +22,7 @@ const READING_TIME_BUCKETS = [
 ];
 
 export default function PostsPage() {
-  const { token, user } = useAuth();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const q = searchParams.get('q') ?? '';
@@ -33,18 +33,17 @@ export default function PostsPage() {
   const to = searchParams.get('to') ?? '';
   const maxReading = searchParams.get('maxReading') ?? '';
 
-  const { data: allCategories = [] } = useQuery('categories', categoriesQuery);
-  const [items, setItems] = useState<PostEntity[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
-  const [isSearching, setIsSearching] = useState(true);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [error, setError] = useState<string | undefined>(undefined);
+  // Categories are near-static reference data: the default `cache-first` policy means this request
+  // runs once per session and the post form reuses the cached list.
+  const { data: categoriesData } = useQuery(CategoriesDocument);
+  const allCategories = categoriesData?.categories ?? [];
 
   const [queryDraft, setQueryDraft] = useState(q);
   const trimmedQueryDraft = queryDraft.trim();
   const isSearchDisabled = trimmedQueryDraft.length > 0 && trimmedQueryDraft.length < MIN_QUERY_LENGTH;
+  const [loadMoreError, setLoadMoreError] = useState<string | undefined>(undefined);
 
-  const baseInput: SearchPostsInput = {
+  const searchInput: SearchPostsInput = {
     ...(q && { query: q }),
     ...(categories.length > 0 && { categories }),
     ...((from || to) && {
@@ -52,64 +51,46 @@ export default function PostsPage() {
     }),
     ...(maxReading && { readingTime: { max: Number(maxReading) } }),
   };
-  const requestKey = `${JSON.stringify(baseInput)}:${token}`;
-  // The filters the list currently reflects. Responses (initial, refetch or next page) that were
-  // requested for other filters are dropped instead of overwriting or mixing into the list.
-  const activeRequestKey = useRef(requestKey);
 
   // A too-short `q` (e.g. typed straight into the URL) skips the search entirely instead of
-  // sending a query the backend would reject or match too broadly.
-  function searchPosts(input: SearchPostsInput): Promise<SearchPostsResult> {
-    if (isQueryTooShort) {
-      return Promise.resolve({ items: [], nextCursor: null });
+  // sending a query the backend would reject or match too broadly. Each filter combination is its
+  // own cache entry (see `searchPosts` in lib/apollo/cache.ts): going back to a previous search
+  // renders it from the cache at once while `cache-and-network` refreshes it in the background.
+  const {
+    data,
+    error: searchError,
+    loading,
+    networkStatus,
+    fetchMore,
+  } = useQuery(
+    SearchPostsDocument,
+    isQueryTooShort ? skipToken : { variables: { input: searchInput }, fetchPolicy: 'cache-and-network' },
+  );
+  const items = data?.searchPosts.items ?? [];
+  const nextCursor = data?.searchPosts.nextCursor;
+  const isSearching = loading && !data;
+  const isLoadingMore = networkStatus === NetworkStatus.fetchMore;
+  const error = searchError ? errorMessage(searchError, 'Could not load posts.') : loadMoreError;
+
+  const canLoadMore = Boolean(nextCursor) && !loading;
+  function loadMore() {
+    if (!nextCursor || loading) {
+      return;
     }
-
-    return searchPostsQuery(token ?? undefined, input);
+    setLoadMoreError(undefined);
+    // The field policy appends the next page to the cached list.
+    fetchMore({ variables: { input: { ...searchInput, cursor: nextCursor } } }).catch((fetchMoreError: unknown) =>
+      setLoadMoreError(errorMessage(fetchMoreError, 'Could not load more posts.')),
+    );
   }
-
-  async function runSearch(input: SearchPostsInput, append: boolean) {
-    const key = requestKey;
-    try {
-      const result = await searchPosts(input);
-      if (activeRequestKey.current !== key) return;
-
-      setItems((prev) => (append ? [...prev, ...result.items] : result.items));
-      setNextCursor(result.nextCursor);
-    } catch (searchError: unknown) {
-      if (activeRequestKey.current !== key) return;
-
-      setError(errorMessage(searchError, 'Could not load posts.'));
-    }
-  }
-
-  useEffect(() => {
-    activeRequestKey.current = requestKey;
-
-    setError(undefined);
-    setIsSearching(true);
-
-    runSearch(baseInput, false).finally(() => {
-      if (activeRequestKey.current === requestKey) setIsSearching(false);
-    });
-  }, [requestKey]);
-
-  const refetch = useCallback(() => {
-    void runSearch(baseInput, false);
-  }, [requestKey]);
-
-  const canLoadMore = Boolean(nextCursor) && !isLoadingMore && !isSearching;
-  const loadMore = useCallback(() => {
-    if (!nextCursor || isLoadingMore) return;
-
-    setIsLoadingMore(true);
-    runSearch({ ...baseInput, cursor: nextCursor }, true).finally(() => setIsLoadingMore(false));
-  }, [nextCursor, isLoadingMore, requestKey]);
   const sentinelRef = useInfiniteScroll(loadMore, canLoadMore);
 
   function handleFilterSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (isSearchDisabled) return;
+    if (isSearchDisabled) {
+      return;
+    }
 
     const formData = new FormData(event.currentTarget);
     const nextParams = new URLSearchParams();
@@ -118,15 +99,24 @@ export default function PostsPage() {
     const newTo = String(formData.get('to') ?? '');
     const newMaxReading = String(formData.get('maxReading') ?? '');
 
-    if (newQ) nextParams.set('q', newQ);
-    if (newFrom) nextParams.set('from', newFrom);
-    if (newTo) nextParams.set('to', newTo);
-    if (newMaxReading) nextParams.set('maxReading', newMaxReading);
+    if (newQ) {
+      nextParams.set('q', newQ);
+    }
+    if (newFrom) {
+      nextParams.set('from', newFrom);
+    }
+    if (newTo) {
+      nextParams.set('to', newTo);
+    }
+    if (newMaxReading) {
+      nextParams.set('maxReading', newMaxReading);
+    }
 
     for (const value of formData.getAll('category')) {
       nextParams.append('category', String(value));
     }
 
+    setLoadMoreError(undefined);
     setSearchParams(nextParams);
   }
 
@@ -220,7 +210,7 @@ export default function PostsPage() {
       ) : (
         <div className="space-y-6">
           {items.map((post) => (
-            <PostCard key={post.id} post={post} currentUserId={user?.id} onPostChanged={refetch} />
+            <PostCard key={post.id} post={post} currentUserId={user?.id} />
           ))}
         </div>
       )}

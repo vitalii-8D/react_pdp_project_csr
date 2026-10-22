@@ -13,17 +13,13 @@ import {
   Cell,
 } from 'recharts';
 
-import { useAuth } from '../context/AuthContext';
-import { analyticsDashboardQuery } from '../lib/graphql/analytics';
-import {
-  commentsPerPostQuery,
-  commentsPerUserQuery,
-  commentsPerPeriodQuery,
-  commentRatingDistributionQuery,
-} from '../lib/graphql/comments';
+import { useQuery } from '@apollo/client/react';
+
+import { AnalyticsPageDocument } from '../graphql/__generated__/graphql';
+import { CommentPeriodGranularity } from '../enums/comment-period-granularity.enum';
+import { errorMessage } from '../lib/error-message';
 import { Card } from '../components/Card';
 import { ErrorMessage, PageSkeleton } from '../components/PageStatus';
-import { useQuery } from '../hooks/useQuery';
 
 const SEQUENTIAL_BLUE = '#2a78d6';
 const DIVERGING_BLUE = '#2a78d6';
@@ -68,36 +64,29 @@ function formatDate(value: string) {
   });
 }
 
-async function loadAnalytics(token: string) {
-  const [dashboard, commentsPerPost, commentsPerUser, commentsPerDay, ratingDistribution] = await Promise.all([
-    analyticsDashboardQuery(token),
-    commentsPerPostQuery(token),
-    commentsPerUserQuery(token),
-    commentsPerPeriodQuery(token, 'DAY'),
-    commentRatingDistributionQuery(token),
-  ]);
-  return {
-    dashboard,
-    commentsPerPost,
-    commentsPerUser,
-    commentsPerDay,
-    ratingDistribution,
-  };
-}
-
 export default function AnalyticsPage() {
-  const { token } = useAuth();
-  const { data, error } = useQuery(token ? 'analytics' : null, () => loadAnalytics(token ?? ''));
+  // The whole dashboard is one query (five root fields, one round-trip). `cache-and-network`
+  // renders the last snapshot instantly on revisits and refreshes it in the background.
+  const { data, error } = useQuery(AnalyticsPageDocument, {
+    variables: { granularity: CommentPeriodGranularity.Day },
+    fetchPolicy: 'cache-and-network',
+  });
 
   if (error) {
-    return <ErrorMessage message={error} />;
+    return <ErrorMessage message={errorMessage(error, 'Could not load analytics.')} />;
   }
 
   if (!data) {
     return <PageSkeleton />;
   }
 
-  const { dashboard, commentsPerPost, commentsPerUser, commentsPerDay, ratingDistribution } = data;
+  const {
+    analyticsDashboard: dashboard,
+    commentsPerPost,
+    commentsPerUser,
+    commentsPerPeriod: commentsPerDay,
+    commentRatingDistribution: ratingDistribution,
+  } = data;
 
   let totalUsers = 0;
   let onlineNow = 0;
@@ -321,6 +310,7 @@ export default function AnalyticsPage() {
               const total = row.positiveCount + row.criticalCount || 1;
               const positivePct = (row.positiveCount / total) * 100;
               const criticalPct = (row.criticalCount / total) * 100;
+
               return (
                 <div key={row.userId}>
                   <div className="flex justify-between text-xs text-slate-500 mb-0.5">

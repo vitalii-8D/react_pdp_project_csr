@@ -22,7 +22,7 @@ Read:
 ## Step 2 — Map the project
 Read:
 - `package.json` — versions of `react`, `react-dom`, `react-router-dom`, `vite`, and the data /
-  real-time libraries (`graphql-request`, `graphql-ws`, `socket.io-client`, `recharts`,
+  real-time libraries (`@apollo/client`, `graphql-ws`, `socket.io-client`, `recharts`,
   `@stripe/stripe-js`). Note scripts.
 - `vite.config.ts`, `tsconfig*.json`, `index.html`.
 - `src/main.tsx`, `src/App.tsx` (route definitions), `src/context/`, `src/guards/`,

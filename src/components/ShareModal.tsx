@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { skipToken, useQuery } from '@apollo/client/react';
 import { SocialPlatform } from '../enums/social-platform.enum';
 
 import { Icons } from './Icons';
 import { Modal } from './Modal';
-import { useAuth } from '../context/AuthContext';
 import { paths } from '../lib/paths';
-import { generateShareLinksQuery } from '../lib/graphql/share-links';
-import type { ShareLinks } from '../lib/types';
+import { errorMessage } from '../lib/error-message';
+import { GenerateShareLinksDocument } from '../graphql/__generated__/graphql';
 
 const COPY_FEEDBACK_MS = 1500;
 
@@ -28,31 +28,17 @@ interface ShareModalProps {
 }
 
 export function ShareModal({ postId, postSlug, postTitle, open, onClose }: ShareModalProps) {
-  const { token } = useAuth();
-  const [shareLinks, setShareLinks] = useState<ShareLinks | undefined>(undefined);
-  const [errorMsg, setErrorMsg] = useState<string | undefined>(undefined);
-  const [isLoading, setIsLoading] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open || shareLinks) {
-      return;
-    }
-
-    setIsLoading(true);
-    setErrorMsg(undefined);
-    const url = `${window.location.origin}${paths.postDetail(postId, postSlug)}`;
-    async function load() {
-      try {
-        setShareLinks(await generateShareLinksQuery(token ?? undefined, url, postId));
-      } catch (error) {
-        setErrorMsg(error instanceof Error ? error.message : 'Could not load share links.');
-      } finally {
-        setIsLoading(false);
-      }
-    }
-    void load();
-  }, [open, postId, postSlug, shareLinks, token]);
+  // Only fetched once the modal opens; afterwards `cache-first` answers reopening from the cache.
+  const url = `${window.location.origin}${paths.postDetail(postId, postSlug)}`;
+  const {
+    data,
+    loading: isLoading,
+    error,
+  } = useQuery(GenerateShareLinksDocument, open ? { variables: { url, postId } } : skipToken);
+  const shareLinks = data?.generateShareLinks;
+  const errorMsg = error && errorMessage(error, 'Could not load share links.');
 
   const copy = async (url: string, key: string) => {
     await navigator.clipboard.writeText(url);
@@ -83,6 +69,7 @@ export function ShareModal({ postId, postSlug, postTitle, open, onClose }: Share
         {shareLinks &&
           PLATFORMS.map(({ key, label, Icon }) => {
             const url = shareLinks[key];
+
             return (
               <div
                 key={key}

@@ -1,9 +1,14 @@
 import { useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery } from '@apollo/client/react';
 
-import { categoriesQuery } from '../lib/graphql/categories';
-import { postQuery, updatePostMutation, parsePostFormInput } from '../lib/graphql/posts';
-import { publishPostMutation } from '../lib/graphql/payments';
+import {
+  CategoriesDocument,
+  PostDocument,
+  PublishPostDocument,
+  UpdatePostDocument,
+} from '../graphql/__generated__/graphql';
+import { parsePostFormInput } from '../lib/post-form';
 import { redirectToCheckout } from '../lib/checkout';
 import { errorMessage } from '../lib/error-message';
 import { paths } from '../lib/paths';
@@ -11,19 +16,22 @@ import { PostStatus } from '../enums/post-status.enum';
 import { PostForm } from '../components/PostForm';
 import { ErrorMessage, PageSkeleton } from '../components/PageStatus';
 import { useAuth } from '../context/AuthContext';
-import { useQuery } from '../hooks/useQuery';
 
 export default function MyPostEditPage() {
-  const { token, user } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
   const { postId = '' } = useParams();
-  const {
-    data,
-    error: loadError,
-    isLoading,
-  } = useQuery(token ? `post-edit:${postId}` : null, () =>
-    Promise.all([postQuery(token ?? undefined, postId), categoriesQuery()]),
-  );
+  // `network-only`: the form is seeded once from this data, so it must be the server's latest
+  // version rather than a possibly stale cached copy.
+  const { data: postData, error: postError } = useQuery(PostDocument, {
+    variables: { id: postId },
+    fetchPolicy: 'network-only',
+  });
+  const { data: categoriesData, error: categoriesError } = useQuery(CategoriesDocument);
+  const [updatePost] = useMutation(UpdatePostDocument);
+  const [publishPost] = useMutation(PublishPostDocument);
+  const queryError = postError ?? categoriesError;
+  const loadError = queryError && errorMessage(queryError, 'Could not load the post.');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
@@ -31,34 +39,37 @@ export default function MyPostEditPage() {
     return <ErrorMessage message={loadError} />;
   }
 
-  if (isLoading || !data || !user) {
+  if (!postData || !categoriesData || !user) {
     return <PageSkeleton />;
   }
 
-  const [post, categories] = data;
+  const { post } = postData;
+  const { categories } = categoriesData;
 
   if (post.author.id !== user.id) {
     return <Navigate to={paths.myPosts()} replace />;
   }
 
   async function handleSubmit(formData: FormData) {
-    if (!token) return;
+    if (!user) {
+      return;
+    }
     setPending(true);
     setError(undefined);
     try {
       const input = parsePostFormInput(formData, categories);
-      const publishing = input.status === PostStatus.PUBLISHED;
+      const publishing = input.status === PostStatus.Published;
 
-      await updatePostMutation(token, {
-        id: postId,
-        ...input,
-        status: publishing ? undefined : input.status,
+      await updatePost({
+        variables: { updatePostInput: { id: postId, ...input, status: publishing ? undefined : input.status } },
       });
 
       if (publishing) {
-        const result = await publishPostMutation(token, postId);
-        if (result.checkoutUrl) {
-          await redirectToCheckout(result.checkoutUrl);
+        const { data } = await publishPost({ variables: { postId } });
+        const checkoutUrl = data?.publishPost.checkoutUrl;
+        if (checkoutUrl) {
+          await redirectToCheckout(checkoutUrl);
+
           return;
         }
       }

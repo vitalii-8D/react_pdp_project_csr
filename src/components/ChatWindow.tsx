@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { io, type Socket } from 'socket.io-client';
+import { useMutation } from '@apollo/client/react';
 
 import { ChatSocketEvent } from '../enums/chat-socket-event.enum';
 import { UploadPurpose } from '../enums/upload-purpose.enum';
-import { generateUploadUrlMutation } from '../lib/graphql/uploads';
+import { GenerateUploadUrlDocument } from '../graphql/__generated__/graphql';
 import { MAX_CHAT_ATTACHMENT_SIZE_BYTES } from '../lib/upload-constraints';
 import type { ChatAttachmentEntity, ChatMessageEntity, ChatRoomEntity } from '../lib/types';
 import { Button } from './Button';
@@ -19,8 +20,13 @@ interface PendingAttachment {
 }
 
 function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
@@ -90,6 +96,7 @@ export function ChatWindow({
   const displayName = otherParticipant?.name ?? room.name;
 
   const socketRef = useRef<Socket | null>(null);
+  const [generateUploadUrl] = useMutation(GenerateUploadUrlDocument);
   const [messages, setMessages] = useState<ChatMessageEntity[]>(initialMessages);
   const [connected, setConnected] = useState(false);
   const [presence, setPresence] = useState<string | null>(null);
@@ -182,6 +189,7 @@ export function ChatWindow({
 
     if (file.size > MAX_CHAT_ATTACHMENT_SIZE_BYTES) {
       setAttachmentError(`File is too large. Max size is ${formatFileSize(MAX_CHAT_ATTACHMENT_SIZE_BYTES)}.`);
+
       return;
     }
 
@@ -190,11 +198,13 @@ export function ChatWindow({
 
     try {
       const contentType = file.type || 'application/octet-stream';
-      const { uploadUrl, publicUrl, key } = await generateUploadUrlMutation(token, {
-        purpose: UploadPurpose.ChatAttachment,
-        fileName: file.name,
-        contentType,
+      const { data } = await generateUploadUrl({
+        variables: { input: { purpose: UploadPurpose.ChatAttachment, fileName: file.name, contentType } },
       });
+      if (!data) {
+        throw new Error('Could not prepare the upload.');
+      }
+      const { uploadUrl, publicUrl, key } = data.generateUploadUrl;
 
       const uploadResponse = await fetch(uploadUrl, {
         method: 'PUT',
@@ -263,6 +273,7 @@ export function ChatWindow({
         ) : (
           messages.map((message) => {
             const isOwn = message.userId === currentUserId;
+
             return (
               <div key={message.id} className={`cv-auto-sm flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
                 <div

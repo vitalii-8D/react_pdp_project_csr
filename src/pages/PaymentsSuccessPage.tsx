@@ -1,22 +1,26 @@
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { skipToken, useQuery } from '@apollo/client/react';
 
-import { transactionsForPostQuery } from '../lib/graphql/payments';
+import { TransactionsForPostDocument } from '../graphql/__generated__/graphql';
+import { errorMessage } from '../lib/error-message';
 import { PaymentTransactionStatus } from '../enums/payment-status.enum';
 import { paths } from '../lib/paths';
 import { Card } from '../components/Card';
 import { buttonStyles } from '../components/Button';
 import { ErrorMessage, PageSkeleton } from '../components/PageStatus';
-import { useAuth } from '../context/AuthContext';
-import { useQuery } from '../hooks/useQuery';
 
 export default function PaymentsSuccessPage() {
-  const { token } = useAuth();
   const [searchParams] = useSearchParams();
   const postId = searchParams.get('postId');
 
-  const { data: transactions, error } = useQuery(token && postId ? `transactions:${postId}` : null, () =>
-    transactionsForPostQuery(token ?? '', postId ?? ''),
+  // `network-only`: the Stripe webhook updates the transaction server-side right before this page
+  // loads, so a cached copy would be stale by definition.
+  const { data, error: queryError } = useQuery(
+    TransactionsForPostDocument,
+    postId ? { variables: { postId }, fetchPolicy: 'network-only' } : skipToken,
   );
+  const transactions = data?.transactionsForPost;
+  const error = queryError && errorMessage(queryError, 'Could not load the payment.');
 
   if (!postId) {
     return <Navigate to={paths.myPosts()} replace />;

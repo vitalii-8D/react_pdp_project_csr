@@ -1,0 +1,46 @@
+fragment PostAuthor on UserEntity {
+  id
+  name
+  email
+  avatar {
+    id
+    url
+  }
+}
+
+fragment PostFields on PostEntity {
+  id
+  title
+  content
+  slug
+  status
+  viewCount
+  readingTimeMinutes
+  commentCount
+  averageRating
+  hasBeenPublished
+  paymentStatus
+  createdAt
+  updatedAt
+  authorId
+  author {
+    ...PostAuthor
+  }
+  categories {
+    ...CategoryFields
+  }
+  openGraphMetadata {
+    id
+    image
+    imageAlt
+  }
+  postImage {
+    id
+    key
+    url
+    originalFileName
+    mimeType
+    sizeBytes
+    altText
+  }
+}

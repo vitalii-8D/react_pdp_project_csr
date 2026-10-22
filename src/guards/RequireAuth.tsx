@@ -18,10 +18,11 @@ export function RequireAuth({ children, requireAdmin = false }: { children: Reac
     if (error) {
       return <ErrorMessage message={error} />;
     }
+
     return <Navigate to={paths.login(location.pathname + location.search)} replace />;
   }
 
-  if (requireAdmin && user.role !== UserRole.ADMIN) {
+  if (requireAdmin && user.role !== UserRole.Admin) {
     return <Navigate to={paths.posts()} replace />;
   }
 

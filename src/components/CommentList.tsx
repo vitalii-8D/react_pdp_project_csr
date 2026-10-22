@@ -5,10 +5,11 @@ interface CommentListProps {
   comments: CommentEntity[];
   postId: string;
   currentUserId?: string;
-  onCommentChanged?: () => void;
 }
 
-export function CommentList({ comments, postId, currentUserId, onCommentChanged }: CommentListProps) {
+// Edits and deletes update the Apollo cache directly (see CommentForm / CommentItem), so the list
+// re-renders from the cache without any callbacks or refetching.
+export function CommentList({ comments, postId, currentUserId }: CommentListProps) {
   return (
     <div>
       <h2 className="text-lg font-bold text-slate-900 mb-2">Comments ({comments.length})</h2>
@@ -17,14 +18,7 @@ export function CommentList({ comments, postId, currentUserId, onCommentChanged 
       ) : (
         <div>
           {comments.map((comment) => (
-            <CommentItem
-              key={comment.id}
-              comment={comment}
-              postId={postId}
-              currentUserId={currentUserId}
-              onDeleted={() => onCommentChanged?.()}
-              onUpdated={() => onCommentChanged?.()}
-            />
+            <CommentItem key={comment.id} comment={comment} postId={postId} currentUserId={currentUserId} />
           ))}
         </div>
       )}

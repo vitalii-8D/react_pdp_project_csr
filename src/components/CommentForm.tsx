@@ -1,12 +1,19 @@
 import { useState } from 'react';
+import { useApolloClient, useMutation } from '@apollo/client/react';
 
 import { CommentFormField } from '../enums/comment-form-field.enum';
 import { StarRating } from './StarRating';
 import { Button } from './Button';
 import { cardClassName } from './Card';
 import { useAuth } from '../context/AuthContext';
-import { createCommentMutation, updateCommentMutation } from '../lib/graphql/comments';
-import type { CommentEntity } from '../lib/types';
+import { errorMessage } from '../lib/error-message';
+import {
+  CommentFieldsFragmentDoc,
+  CommentPostAggregatesFragmentDoc,
+  CommentsByPostDocument,
+  CreateCommentDocument,
+  UpdateCommentDocument,
+} from '../graphql/__generated__/graphql';
 
 interface CommentFormProps {
   postId: string;
@@ -14,7 +21,7 @@ interface CommentFormProps {
   initialContent?: string;
   initialRating?: number;
   submitLabel: string;
-  onSuccess?: (comment: CommentEntity) => void;
+  onSuccess?: () => void;
   onCancel?: () => void;
 }
 
@@ -27,32 +34,114 @@ export function CommentForm({
   onSuccess,
   onCancel,
 }: CommentFormProps) {
-  const { token } = useAuth();
+  const { user } = useAuth();
+  const client = useApolloClient();
+  const [createComment] = useMutation(CreateCommentDocument);
+  const [updateComment] = useMutation(UpdateCommentDocument);
   const [rating, setRating] = useState(initialRating);
   const [content, setContent] = useState(initialContent);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
+  // The post's current aggregates, read straight from the cache - used to predict the server's
+  // recomputed values for the optimistic response.
+  function readPostAggregates() {
+    return client.readFragment({
+      id: client.cache.identify({ __typename: 'PostEntity', id: postId }),
+      fragment: CommentPostAggregatesFragmentDoc,
+    });
+  }
+
+  function submitCreate() {
+    if (!user) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const aggregates = readPostAggregates();
+    const commentCount = aggregates?.commentCount ?? 0;
+    const averageRating = ((aggregates?.averageRating ?? 0) * commentCount + rating) / (commentCount + 1);
+
+    return createComment({
+      variables: { createCommentInput: { postId, content, rating } },
+      // Rendered immediately with a temporary id; Apollo swaps it for the server's comment (and drops
+      // it again if the mutation fails).
+      optimisticResponse: {
+        createComment: {
+          __typename: 'CommentEntity',
+          id: `optimistic-${crypto.randomUUID()}`,
+          content,
+          rating,
+          postId,
+          authorId: user.id,
+          createdAt: now,
+          updatedAt: now,
+          author: {
+            __typename: 'UserEntity',
+            id: user.id,
+            name: user.name,
+            avatar: user.avatar ? { __typename: 'UserAvatarEntity', id: user.avatar.id, url: user.avatar.url } : null,
+          },
+          post: { __typename: 'PostEntity', id: postId, commentCount: commentCount + 1, averageRating },
+        },
+      },
+      // A new entity isn't in any list yet - append it to this post's cached comments. Runs once for
+      // the optimistic result and again for the real one.
+      update(cache, { data }) {
+        const created = data?.createComment;
+        if (!created) {
+          return;
+        }
+        cache.updateQuery({ query: CommentsByPostDocument, variables: { postId } }, (existing) =>
+          existing ? { commentsByPost: [...existing.commentsByPost, created] } : existing,
+        );
+      },
+    });
+  }
+
+  function submitUpdate(id: string) {
+    const existing = client.readFragment({
+      id: client.cache.identify({ __typename: 'CommentEntity', id }),
+      fragment: CommentFieldsFragmentDoc,
+    });
+    const aggregates = readPostAggregates();
+
+    // No `update` needed: the result is a normalized CommentEntity, so Apollo merges it into the
+    // cached comment by id and every list holding it re-renders.
+    return updateComment({
+      variables: { updateCommentInput: { id, content, rating } },
+      optimisticResponse:
+        existing && aggregates
+          ? {
+              updateComment: {
+                ...existing,
+                content,
+                rating,
+                updatedAt: new Date().toISOString(),
+                post: { ...aggregates, __typename: 'PostEntity' },
+              },
+            }
+          : undefined,
+    });
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || rating === 0) {
+    if (!user || rating === 0) {
       return;
     }
 
     setPending(true);
     setError(undefined);
     try {
-      const comment = commentId
-        ? await updateCommentMutation(token, { id: commentId, content, rating })
-        : await createCommentMutation(token, { postId, content, rating });
+      await (commentId ? submitUpdate(commentId) : submitCreate());
 
       if (!commentId) {
         setContent(initialContent);
         setRating(initialRating);
       }
-      onSuccess?.(comment);
+      onSuccess?.();
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : 'Something went wrong. Please try again.');
+      setError(errorMessage(submitError));
     } finally {
       setPending(false);
     }

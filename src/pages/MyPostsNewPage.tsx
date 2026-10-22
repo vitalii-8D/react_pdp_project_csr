@@ -1,41 +1,48 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useMutation, useQuery } from '@apollo/client/react';
 
-import { categoriesQuery } from '../lib/graphql/categories';
-import { createPostMutation, parsePostFormInput } from '../lib/graphql/posts';
-import { publishPostMutation } from '../lib/graphql/payments';
+import { CategoriesDocument, CreatePostDocument, PublishPostDocument } from '../graphql/__generated__/graphql';
+import { parsePostFormInput } from '../lib/post-form';
 import { redirectToCheckout } from '../lib/checkout';
 import { errorMessage } from '../lib/error-message';
 import { paths } from '../lib/paths';
 import { PostStatus } from '../enums/post-status.enum';
 import { PostForm } from '../components/PostForm';
 import { useAuth } from '../context/AuthContext';
-import { useQuery } from '../hooks/useQuery';
 
 export default function MyPostsNewPage() {
-  const { token } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
-  const { data: categories = [], error: loadError } = useQuery('categories', categoriesQuery);
+  const { data: categoriesData, error: categoriesError } = useQuery(CategoriesDocument);
+  const categories = categoriesData?.categories ?? [];
+  const loadError = categoriesError && errorMessage(categoriesError, 'Could not load categories.');
+  const [createPost] = useMutation(CreatePostDocument);
+  const [publishPost] = useMutation(PublishPostDocument);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
   async function handleSubmit(formData: FormData) {
-    if (!token) return;
+    if (!user) {
+      return;
+    }
     setPending(true);
     setError(undefined);
     try {
       const input = parsePostFormInput(formData, categories);
-      const publishing = input.status === PostStatus.PUBLISHED;
+      const publishing = input.status === PostStatus.Published;
 
-      const post = await createPostMutation(token, {
-        ...input,
-        status: publishing ? PostStatus.DRAFT : input.status,
+      const { data } = await createPost({
+        variables: { createPostInput: { ...input, status: publishing ? PostStatus.Draft : input.status } },
       });
+      const postId = data?.createPost.id;
 
-      if (publishing) {
-        const result = await publishPostMutation(token, post.id);
-        if (result.checkoutUrl) {
-          await redirectToCheckout(result.checkoutUrl);
+      if (publishing && postId) {
+        const { data: publishData } = await publishPost({ variables: { postId } });
+        const checkoutUrl = publishData?.publishPost.checkoutUrl;
+        if (checkoutUrl) {
+          await redirectToCheckout(checkoutUrl);
+
           return;
         }
       }

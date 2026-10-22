@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useMutation } from '@apollo/client/react';
 
 import { useAuth } from '../context/AuthContext';
-import { updateUserMutation, updateAvatarMutation } from '../lib/graphql/users';
+import { UpdateAvatarDocument, UpdateUserDocument } from '../graphql/__generated__/graphql';
 import { errorMessage } from '../lib/error-message';
 import { AuthFormField } from '../enums/auth-form-field.enum';
 import { AvatarFormField } from '../enums/avatar-form-field.enum';
@@ -16,15 +17,21 @@ import { Button, buttonStyles } from '../components/Button';
 
 export default function ProfileEditPage() {
   // AuthContext's user already carries the full avatar record - no need to fetch `me` again here.
-  const { token, user, refetchUser } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
+  // UpdateUser returns the user's fields, which Apollo merges into the normalized `UserEntity`
+  // behind `me` - the header and profile update with no refetch.
+  const [updateUser] = useMutation(UpdateUserDocument);
+  const [updateAvatar] = useMutation(UpdateAvatarDocument);
   const [pending, setPending] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || !user) return;
+    if (!user) {
+      return;
+    }
 
     const formData = new FormData(event.currentTarget);
     const name = String(formData.get(AuthFormField.Name) ?? '');
@@ -40,27 +47,46 @@ export default function ProfileEditPage() {
     setPending(true);
     setError(undefined);
     try {
-      await updateUserMutation(token, {
-        id: user.id,
-        name,
-        email,
-        age,
-        city: cityRaw || undefined,
-        ...(latRaw && lonRaw ? { latitude: Number(latRaw), longitude: Number(lonRaw) } : {}),
-        ...(password ? { password } : {}),
+      await updateUser({
+        variables: {
+          updateUserInput: {
+            id: user.id,
+            name,
+            email,
+            age,
+            city: cityRaw || undefined,
+            ...(latRaw && lonRaw ? { latitude: Number(latRaw), longitude: Number(lonRaw) } : {}),
+            ...(password ? { password } : {}),
+          },
+        },
       });
 
-      if (avatarKey) {
-        await updateAvatarMutation(token, {
-          key: avatarKey,
-          url: String(formData.get(AvatarFormField.AvatarUrl) ?? '').trim(),
-          mimeType: String(formData.get(AvatarFormField.AvatarMimeType) ?? '').trim(),
-          sizeBytes: Number(formData.get(AvatarFormField.AvatarSizeBytes) ?? 0),
-          originalFileName: String(formData.get(AvatarFormField.AvatarOriginalFileName) ?? '').trim(),
+      if (avatarKey && avatarKey !== user.avatar?.key) {
+        await updateAvatar({
+          // The public URL stays in the form only for the preview - `UserAvatarInput` has no `url`.
+          variables: {
+            input: {
+              key: avatarKey,
+              mimeType: String(formData.get(AvatarFormField.AvatarMimeType) ?? '').trim(),
+              sizeBytes: Number(formData.get(AvatarFormField.AvatarSizeBytes) ?? 0),
+              originalFileName: String(formData.get(AvatarFormField.AvatarOriginalFileName) ?? '').trim(),
+            },
+          },
+          // The avatar is normalized on its own, but the user still points at the old one - repoint
+          // the cached user's `avatar` field at the new entity.
+          update(cache, { data }) {
+            const avatar = data?.updateAvatar;
+            if (!avatar) {
+              return;
+            }
+            cache.modify({
+              id: cache.identify({ __typename: 'UserEntity', id: avatar.userId }),
+              fields: { avatar: (_existing, { toReference }) => toReference(avatar, true) },
+            });
+          },
         });
       }
 
-      await refetchUser();
       navigate(paths.profile());
     } catch (submitError) {
       setError(errorMessage(submitError, 'Could not update your profile.'));

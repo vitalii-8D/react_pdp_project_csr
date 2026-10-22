@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import clsx from 'clsx';
+import { useMutation } from '@apollo/client/react';
 
 import type { UploadPurpose } from '../enums/upload-purpose.enum';
 import { ALLOWED_IMAGE_MIME_TYPES, MAX_UPLOAD_SIZE_BYTES } from '../lib/upload-constraints';
-import { generateUploadUrlMutation } from '../lib/graphql/uploads';
+import { GenerateUploadUrlDocument } from '../graphql/__generated__/graphql';
 import { useAuth } from '../context/AuthContext';
 import { TextField } from './TextField';
 import { buttonStyles } from './Button';
@@ -52,7 +53,8 @@ export function ImageUploadField({
   defaultValue,
   onUploadingChange,
 }: ImageUploadFieldProps) {
-  const { token } = useAuth();
+  const { user } = useAuth();
+  const [generateUploadUrl] = useMutation(GenerateUploadUrlDocument);
   const [preview, setPreview] = useState<string | undefined>(defaultValue?.url);
   const [current, setCurrent] = useState<UploadedImageValue | undefined>(defaultValue);
   const [status, setStatus] = useState<Status>(Status.Idle);
@@ -60,18 +62,22 @@ export function ImageUploadField({
 
   async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (!file || !token) return;
+    if (!file || !user) {
+      return;
+    }
 
     if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type)) {
       setStatus(Status.Error);
       setErrorMessage('Unsupported file type. Use JPEG, PNG, WebP or GIF.');
       event.target.value = '';
+
       return;
     }
     if (file.size > MAX_UPLOAD_SIZE_BYTES) {
       setStatus(Status.Error);
       setErrorMessage('File is too large. Max size is 5MB.');
       event.target.value = '';
+
       return;
     }
 
@@ -85,11 +91,13 @@ export function ImageUploadField({
     onUploadingChange?.(true);
 
     try {
-      const { uploadUrl, publicUrl, key } = await generateUploadUrlMutation(token, {
-        purpose,
-        fileName: file.name,
-        contentType: file.type,
+      const { data } = await generateUploadUrl({
+        variables: { input: { purpose, fileName: file.name, contentType: file.type } },
       });
+      if (!data) {
+        throw new Error('Could not prepare the upload.');
+      }
+      const { uploadUrl, publicUrl, key } = data.generateUploadUrl;
 
       const uploadResponse = await fetch(uploadUrl, {
         method: 'PUT',

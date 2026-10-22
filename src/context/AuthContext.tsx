@@ -1,26 +1,14 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { skipToken, useApolloClient, useMutation, useQuery } from '@apollo/client/react';
 
-import { GqlRequestError } from '../lib/graphql-client';
-import {
-  loginMutation,
-  createUserMutation,
-  meQuery,
-  type CreateUserInput,
-  type CurrentUser,
-} from '../lib/graphql/users';
+import { CreateUserDocument, LoginDocument, MeDocument } from '../graphql/__generated__/graphql';
+import type { CreateUserInput } from '../graphql/__generated__/graphql';
+import { setUnauthorizedHandler } from '../lib/apollo/client';
 import { clearToken, readToken, writeToken } from '../lib/token-storage';
-import { errorMessage } from '../lib/error-message';
+import { errorMessage, isUnauthorized } from '../lib/error-message';
+import type { CurrentUser } from '../lib/types';
 
-interface AuthContextValue {
+export interface AuthContextValue {
   token: string | null;
   user: CurrentUser | null;
   isLoading: boolean;
@@ -30,100 +18,77 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   register: (input: CreateUserInput) => Promise<void>;
   logout: () => void;
-  refetchUser: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextValue | undefined>(undefined);
-
-function isUnauthorized(error: unknown): boolean {
-  return error instanceof GqlRequestError && error.status === 401;
-}
+// Exported for tests, which provide a fixed value instead of running the real `me` query.
+export const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const client = useApolloClient();
   const [token, setToken] = useState<string | null>(readToken);
-  const [user, setUser] = useState<CurrentUser | null>(null);
-  // Only a token found in storage at startup needs verifying - login() receives the user directly.
-  const [isLoading, setIsLoading] = useState(() => token !== null);
-  const [error, setError] = useState<string | undefined>(undefined);
+
+  // The current user lives in the Apollo cache as the normalized `UserEntity` behind `me`, so any
+  // mutation that returns this user (profile edit, avatar upload) updates it here automatically.
+  const { data, loading, error: meError } = useQuery(MeDocument, token ? {} : skipToken);
+  const [loginMutation] = useMutation(LoginDocument);
+  const [createUserMutation] = useMutation(CreateUserDocument);
 
   const logout = useCallback(() => {
     clearToken();
     setToken(null);
-    setUser(null);
-    setError(undefined);
   }, []);
 
-  const loadStoredUser = useEffectEvent(() => {
-    if (!token) return undefined;
+  // A 401 on any request that carried the token (see the ErrorLink) ends the session.
+  useEffect(() => {
+    setUnauthorizedHandler(logout);
 
-    let cancelled = false;
-    async function load(storedToken: string) {
-      try {
-        const me = await meQuery(storedToken);
-        if (!cancelled) setUser(me);
-      } catch (loadError: unknown) {
-        if (cancelled) return;
-        if (isUnauthorized(loadError)) {
-          logout();
-        } else {
-          setError(errorMessage(loadError, 'Could not load your account.'));
-        }
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
+    return () => setUnauthorizedHandler(undefined);
+  }, [logout]);
+
+  // After the logout render (when queries for the signed-in user are already skipped), drop the
+  // user's cached data and refetch whatever is still on screen as an anonymous visitor.
+  const previousToken = useRef(token);
+  useEffect(() => {
+    if (previousToken.current && !token) {
+      void client.resetStore();
     }
-    void load(token);
+    previousToken.current = token;
+  }, [token, client]);
 
-    return () => {
-      cancelled = true;
-    };
-  });
+  const login = useCallback(
+    async (email: string, password: string) => {
+      const { data: loginData } = await loginMutation({ variables: { loginInput: { email, password } } });
+      if (!loginData) {
+        throw new Error('Login failed.');
+      }
 
-  // Once per app load. Later token changes come from login()/logout(), which set the user
-  // themselves, so re-running here would only repeat the `me` request and flash the loading state.
-  useEffect(() => loadStoredUser(), []);
-
-  const login = useCallback(async (email: string, password: string) => {
-    const { accessToken, user: loggedInUser } = await loginMutation(email, password);
-    writeToken(accessToken);
-    setToken(accessToken);
-    setUser(loggedInUser);
-    setError(undefined);
-  }, []);
+      const { accessToken, user } = loginData.login;
+      writeToken(accessToken);
+      // Nothing cached as an anonymous visitor should leak into the session. Seeding `me` from the
+      // login response means the `me` query is answered from the cache - no extra round-trip.
+      await client.clearStore();
+      client.writeQuery({ query: MeDocument, data: { me: user } });
+      setToken(accessToken);
+    },
+    [client, loginMutation],
+  );
 
   const register = useCallback(
     async (input: CreateUserInput) => {
-      await createUserMutation(input);
+      await createUserMutation({ variables: { createUserInput: input } });
       await login(input.email, input.password);
     },
-    [login],
+    [createUserMutation, login],
   );
 
-  const refetchUser = useCallback(async () => {
-    if (!token) return;
-    try {
-      setUser(await meQuery(token));
-    } catch (refetchError) {
-      if (isUnauthorized(refetchError)) {
-        logout();
-        return;
-      }
-      throw refetchError;
-    }
-  }, [token, logout]);
+  const user = token ? (data?.me ?? null) : null;
+  const isLoading = token !== null && loading && !data;
+  const error =
+    token && meError && !isUnauthorized(meError) ? errorMessage(meError, 'Could not load your account.') : undefined;
 
   const value = useMemo(
-    () => ({
-      token,
-      user,
-      isLoading,
-      error,
-      login,
-      register,
-      logout,
-      refetchUser,
-    }),
-    [token, user, isLoading, error, login, register, logout, refetchUser],
+    () => ({ token, user, isLoading, error, login, register, logout }),
+    [token, user, isLoading, error, login, register, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -134,5 +99,6 @@ export function useAuth(): AuthContextValue {
   if (!context) {
     throw new Error('useAuth must be used within an AuthProvider');
   }
+
   return context;
 }

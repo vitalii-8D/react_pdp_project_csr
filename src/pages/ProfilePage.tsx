@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useMutation, useQuery } from '@apollo/client/react';
 
 import { useAuth } from '../context/AuthContext';
-import { myTransactionsQuery, refundPaymentMutation } from '../lib/graphql/payments';
+import { MyTransactionsDocument, RefundPaymentDocument } from '../graphql/__generated__/graphql';
 import { avatarUrl } from '../lib/images';
 import { paths } from '../lib/paths';
 import { Icons } from '../components/Icons';
 import { Card } from '../components/Card';
 import { Button, buttonStyles } from '../components/Button';
 import { ErrorMessage } from '../components/PageStatus';
-import { useQuery } from '../hooks/useQuery';
 import { errorMessage } from '../lib/error-message';
 import { PaymentTransactionStatus } from '../enums/payment-status.enum';
 import type { PaymentTransactionEntity } from '../lib/types';
@@ -35,25 +35,22 @@ function formatAmount(amount: number, currency: string): string {
   }).format(amount / 100);
 }
 
-function TransactionRow({
-  transaction,
-  onRefunded,
-}: {
-  transaction: PaymentTransactionEntity;
-  onRefunded: (updated: PaymentTransactionEntity) => void;
-}) {
-  const { token } = useAuth();
+function TransactionRow({ transaction }: { transaction: PaymentTransactionEntity }) {
+  const [refundPayment] = useMutation(RefundPaymentDocument);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const canRefund = transaction.status === PaymentTransactionStatus.Succeeded;
 
   async function handleRefund() {
-    if (!token || pending) return;
+    if (pending) {
+      return;
+    }
     setPending(true);
     setError(undefined);
     try {
-      const updated = await refundPaymentMutation(token, transaction.id);
-      onRefunded(updated);
+      // The refunded transaction comes back with its new status; Apollo merges it into the cached
+      // entity by id, so this row re-renders without touching the list.
+      await refundPayment({ variables: { transactionId: transaction.id } });
     } catch (refundError) {
       setError(errorMessage(refundError, 'Could not refund this payment.'));
     } finally {
@@ -91,16 +88,10 @@ function TransactionRow({
 }
 
 export default function ProfilePage() {
-  const { token, user } = useAuth();
-  const {
-    data: transactions,
-    error,
-    setData: setTransactions,
-  } = useQuery(token ? 'my-transactions' : null, () => myTransactionsQuery(token ?? ''));
-
-  function handleRefunded(updated: PaymentTransactionEntity) {
-    setTransactions((prev) => prev?.map((t) => (t.id === updated.id ? updated : t)));
-  }
+  const { user } = useAuth();
+  const { data, error: queryError } = useQuery(MyTransactionsDocument, { fetchPolicy: 'cache-and-network' });
+  const transactions = data?.myTransactions;
+  const error = queryError && errorMessage(queryError, 'Could not load your transactions.');
 
   if (!user) {
     return null;
@@ -143,7 +134,7 @@ export default function ProfilePage() {
         ) : (
           <div>
             {transactions.map((transaction) => (
-              <TransactionRow key={transaction.id} transaction={transaction} onRefunded={handleRefunded} />
+              <TransactionRow key={transaction.id} transaction={transaction} />
             ))}
           </div>
         )}

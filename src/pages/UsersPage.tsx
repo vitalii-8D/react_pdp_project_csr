@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { NetworkStatus } from '@apollo/client';
+import { skipToken, useQuery } from '@apollo/client/react';
 
 import { useAuth } from '../context/AuthContext';
-import { searchUsersFullQuery } from '../lib/graphql/users';
+import { SearchUsersDocument } from '../graphql/__generated__/graphql';
 import { avatarUrl } from '../lib/images';
 import { paths } from '../lib/paths';
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
@@ -12,7 +14,7 @@ import { TextField } from '../components/TextField';
 import { buttonStyles } from '../components/Button';
 import { ErrorMessage, PageSkeleton } from '../components/PageStatus';
 import { errorMessage } from '../lib/error-message';
-import type { SearchUsersInput, SearchUsersResult, UserEntity } from '../lib/types';
+import type { SearchUsersInput } from '../lib/types';
 
 const RADIUS_OPTIONS = [
   { label: 'Any distance', value: '' },
@@ -22,9 +24,12 @@ const RADIUS_OPTIONS = [
 ];
 
 function decodeCursor(cursor: string | null): string[] | undefined {
-  if (!cursor) return undefined;
+  if (!cursor) {
+    return undefined;
+  }
   try {
     const parsed: unknown = JSON.parse(atob(cursor));
+
     return Array.isArray(parsed) ? (parsed as string[]) : undefined;
   } catch {
     return undefined;
@@ -32,7 +37,7 @@ function decodeCursor(cursor: string | null): string[] | undefined {
 }
 
 export default function UsersPage() {
-  const { token, user } = useAuth();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const q = searchParams.get('q') ?? '';
@@ -40,76 +45,68 @@ export default function UsersPage() {
   const radiusKm = searchParams.get('radiusKm') ?? '';
   const hasLocation = user?.latitude != null && user?.longitude != null;
 
-  const [items, setItems] = useState<UserEntity[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
-  const [isSearching, setIsSearching] = useState(true);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [error, setError] = useState<string | undefined>(undefined);
-
   const [queryDraft, setQueryDraft] = useState(q);
   const trimmedQueryDraft = queryDraft.trim();
   const isSearchDisabled = trimmedQueryDraft.length > 0 && trimmedQueryDraft.length < MIN_QUERY_LENGTH;
+  const [loadMoreError, setLoadMoreError] = useState<string | undefined>(undefined);
 
-  const baseInput: SearchUsersInput = {
+  const searchInput: SearchUsersInput = {
     ...(q && { query: q }),
     ...(radiusKm && hasLocation && { useMyLocation: true, radiusKm: Number(radiusKm) }),
   };
-  const requestKey = `${JSON.stringify(baseInput)}:${token}`;
-  // The search the list currently reflects - responses for an older search (or a next page that
-  // was requested before the filters changed) are dropped.
-  const activeRequestKey = useRef(requestKey);
+  // A shared link can carry a starting cursor; it is only sent if it decodes to a valid one.
+  const initialCursor = searchParams.get('cursor');
+  const startInput: SearchUsersInput = {
+    ...searchInput,
+    ...(decodeCursor(initialCursor) && { cursor: initialCursor }),
+  };
 
-  async function runSearch(input: SearchUsersInput, append: boolean): Promise<void> {
-    if (!token) return;
-    const key = requestKey;
-    try {
-      const result: SearchUsersResult = await searchUsersFullQuery(token, input);
-      if (activeRequestKey.current !== key) return;
-      setItems((prev) => (append ? [...prev, ...result.items] : result.items));
-      setNextCursor(result.nextCursor);
-    } catch (searchError: unknown) {
-      if (activeRequestKey.current !== key) return;
-      setError(errorMessage(searchError, 'Could not load users.'));
-    }
-  }
+  // Same cursor-pagination field policy as the posts feed (lib/apollo/cache.ts): one cached list
+  // per filter combination, extended by `fetchMore`.
+  const {
+    data,
+    error: searchError,
+    loading,
+    networkStatus,
+    fetchMore,
+  } = useQuery(
+    SearchUsersDocument,
+    isQueryTooShort ? skipToken : { variables: { input: startInput }, fetchPolicy: 'cache-and-network' },
+  );
+  const items = data?.searchUsers.items ?? [];
+  const nextCursor = data?.searchUsers.nextCursor;
+  const isSearching = loading && !data;
+  const isLoadingMore = networkStatus === NetworkStatus.fetchMore;
+  const error = searchError ? errorMessage(searchError, 'Could not load users.') : loadMoreError;
 
-  useEffect(() => {
-    activeRequestKey.current = requestKey;
-    if (!token) return;
-
-    setError(undefined);
-    if (isQueryTooShort) {
-      setItems([]);
-      setNextCursor(null);
-      setIsSearching(false);
+  const canLoadMore = Boolean(nextCursor) && !loading;
+  const loadMore = () => {
+    if (!nextCursor || loading) {
       return;
     }
-
-    const cursor = searchParams.get('cursor');
-    setIsSearching(true);
-    runSearch({ ...baseInput, ...(decodeCursor(cursor) && { cursor: cursor! }) }, false).finally(() => {
-      if (activeRequestKey.current === requestKey) setIsSearching(false);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestKey, isQueryTooShort]);
-
-  const canLoadMore = Boolean(nextCursor) && !isLoadingMore && !isSearching;
-  const loadMore = () => {
-    if (!nextCursor || isLoadingMore) return;
-    setIsLoadingMore(true);
-    runSearch({ ...baseInput, cursor: nextCursor }, true).finally(() => setIsLoadingMore(false));
+    setLoadMoreError(undefined);
+    fetchMore({ variables: { input: { ...searchInput, cursor: nextCursor } } }).catch((fetchMoreError: unknown) =>
+      setLoadMoreError(errorMessage(fetchMoreError, 'Could not load more users.')),
+    );
   };
   const sentinelRef = useInfiniteScroll(loadMore, canLoadMore);
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSearchDisabled) return;
+    if (isSearchDisabled) {
+      return;
+    }
     const formData = new FormData(event.currentTarget);
     const nextParams = new URLSearchParams();
     const nextQ = String(formData.get('q') ?? '');
     const nextRadius = String(formData.get('radiusKm') ?? '');
-    if (nextQ) nextParams.set('q', nextQ);
-    if (nextRadius) nextParams.set('radiusKm', nextRadius);
+    if (nextQ) {
+      nextParams.set('q', nextQ);
+    }
+    if (nextRadius) {
+      nextParams.set('radiusKm', nextRadius);
+    }
+    setLoadMoreError(undefined);
     setSearchParams(nextParams);
   }
 

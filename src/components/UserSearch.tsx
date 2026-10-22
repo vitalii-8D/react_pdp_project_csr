@@ -1,13 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { skipToken, useMutation, useQuery } from '@apollo/client/react';
 
-import { useAuth } from '../context/AuthContext';
-import { searchUsersQuery } from '../lib/graphql/users';
-import { startDirectMessageMutation } from '../lib/graphql/chat';
+import { SearchUsersDocument, StartDirectMessageDocument } from '../graphql/__generated__/graphql';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { paths } from '../lib/paths';
 import { MIN_QUERY_LENGTH } from '../lib/search-constants';
 import { errorMessage } from '../lib/error-message';
-import type { ChatMessageUser } from '../lib/types';
 
 const DEBOUNCE_MS = 300;
 
@@ -18,59 +17,43 @@ interface UserSearchProps {
 }
 
 export function UserSearch({ roomPath = paths.chatRoom }: UserSearchProps) {
-  const { token } = useAuth();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<ChatMessageUser[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
   const [isStartingDm, setIsStartingDm] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [startDirectMessage] = useMutation(StartDirectMessageDocument);
 
   const trimmedQuery = query.trim();
+  const debouncedQuery = useDebouncedValue(trimmedQuery, DEBOUNCE_MS);
+  const canSearch = debouncedQuery.length >= MIN_QUERY_LENGTH;
+
+  // Changing variables starts a new request and Apollo only ever returns the result for the
+  // current ones, so a slow response for an older query can't overwrite a newer one.
+  const {
+    data,
+    loading,
+    error: searchError,
+  } = useQuery(SearchUsersDocument, canSearch ? { variables: { input: { query: debouncedQuery } } } : skipToken);
+  const results = canSearch && debouncedQuery === trimmedQuery ? (data?.searchUsers.items ?? []) : [];
+  const isSearching = loading || debouncedQuery !== trimmedQuery;
+  const shownError = error ?? (searchError && errorMessage(searchError, 'Could not search users.'));
 
   function handleQueryChange(value: string) {
     setQuery(value);
     setError(undefined);
-    // Drop results for the previous query right away, so typing a new one never flashes a stale list.
-    if (value.trim().length < MIN_QUERY_LENGTH) {
-      setResults([]);
-      setIsSearching(false);
-    }
   }
 
-  useEffect(() => {
-    if (!token || trimmedQuery.length < MIN_QUERY_LENGTH) {
+  async function handleSelect(userId: string) {
+    if (isStartingDm) {
       return;
     }
-
-    // `cancelled` drops responses for a query the user has already typed past - without it a slow
-    // response could overwrite the results of a newer one.
-    let cancelled = false;
-    const timeout = setTimeout(async () => {
-      setIsSearching(true);
-      try {
-        const users = await searchUsersQuery(token, trimmedQuery);
-        if (!cancelled) setResults(users);
-      } catch (searchError: unknown) {
-        if (!cancelled) setError(errorMessage(searchError, 'Could not search users.'));
-      } finally {
-        if (!cancelled) setIsSearching(false);
-      }
-    }, DEBOUNCE_MS);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timeout);
-    };
-  }, [trimmedQuery, token]);
-
-  async function handleSelect(userId: string) {
-    if (!token || isStartingDm) return;
     setIsStartingDm(true);
     setError(undefined);
     try {
-      const room = await startDirectMessageMutation(token, userId);
-      navigate(roomPath(room.id));
+      const { data: dmData } = await startDirectMessage({ variables: { userId } });
+      if (dmData) {
+        navigate(roomPath(dmData.startDirectMessage.id));
+      }
     } catch (startError) {
       setError(errorMessage(startError, 'Could not start the conversation.'));
     } finally {
@@ -87,7 +70,7 @@ export function UserSearch({ roomPath = paths.chatRoom }: UserSearchProps) {
         className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
       />
 
-      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      {shownError && <p className="mt-2 text-sm text-red-600">{shownError}</p>}
 
       {trimmedQuery.length >= MIN_QUERY_LENGTH && (
         <div className="mt-2 border border-slate-200 rounded-xl overflow-hidden">

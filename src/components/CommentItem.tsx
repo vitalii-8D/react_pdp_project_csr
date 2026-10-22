@@ -1,10 +1,11 @@
 import { useState } from 'react';
+import { useMutation } from '@apollo/client/react';
 
 import type { CommentEntity } from '../lib/types';
 import { avatarUrl } from '../lib/images';
 import { formatDate } from '../lib/format';
 import { useAuth } from '../context/AuthContext';
-import { removeCommentMutation } from '../lib/graphql/comments';
+import { RemoveCommentDocument } from '../graphql/__generated__/graphql';
 import { errorMessage } from '../lib/error-message';
 import { Icons } from './Icons';
 import { Button } from './Button';
@@ -16,12 +17,11 @@ interface CommentItemProps {
   comment: CommentEntity;
   postId: string;
   currentUserId?: string;
-  onDeleted?: (commentId: string) => void;
-  onUpdated?: (comment: CommentEntity) => void;
 }
 
-export function CommentItem({ comment, postId, currentUserId, onDeleted, onUpdated }: CommentItemProps) {
-  const { token } = useAuth();
+export function CommentItem({ comment, postId, currentUserId }: CommentItemProps) {
+  const { user } = useAuth();
+  const [removeComment] = useMutation(RemoveCommentDocument);
   const [isEditing, setIsEditing] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -36,10 +36,7 @@ export function CommentItem({ comment, postId, currentUserId, onDeleted, onUpdat
           initialContent={comment.content}
           initialRating={comment.rating}
           submitLabel="Save"
-          onSuccess={(updated) => {
-            onUpdated?.(updated);
-            setIsEditing(false);
-          }}
+          onSuccess={() => setIsEditing(false)}
           onCancel={() => setIsEditing(false)}
         />
       </div>
@@ -95,15 +92,30 @@ export function CommentItem({ comment, postId, currentUserId, onDeleted, onUpdat
         onCancel={() => setConfirmOpen(false)}
         onConfirm={async () => {
           setConfirmOpen(false);
-          if (!token) return;
-          setError(undefined);
-          try {
-            await removeCommentMutation(token, comment.id);
-          } catch (deleteError) {
-            setError(errorMessage(deleteError, 'Could not delete the comment.'));
+          if (!user) {
             return;
           }
-          onDeleted?.(comment.id);
+          setError(undefined);
+          try {
+            await removeComment({
+              variables: { id: comment.id },
+              // Disappears at once; restored automatically if the server refuses.
+              optimisticResponse: { removeComment: { __typename: 'CommentEntity', id: comment.id, postId } },
+              update(cache) {
+                // Evicting the entity is enough for the list: Apollo drops dangling references
+                // when reading list fields.
+                cache.evict({ id: cache.identify({ __typename: 'CommentEntity', id: comment.id }) });
+                cache.modify({
+                  id: cache.identify({ __typename: 'PostEntity', id: postId }),
+                  fields: {
+                    commentCount: (count) => (typeof count === 'number' ? Math.max(0, count - 1) : count),
+                  },
+                });
+              },
+            });
+          } catch (deleteError) {
+            setError(errorMessage(deleteError, 'Could not delete the comment.'));
+          }
         }}
       />
     </div>

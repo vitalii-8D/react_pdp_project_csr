@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useApolloClient, useMutation } from '@apollo/client/react';
 
 import { Icons } from './Icons';
 import { ShareModal } from './ShareModal';
@@ -9,8 +10,7 @@ import { useAuth } from '../context/AuthContext';
 import { paths } from '../lib/paths';
 import { redirectToCheckout } from '../lib/checkout';
 import { errorMessage } from '../lib/error-message';
-import { removePostMutation } from '../lib/graphql/posts';
-import { publishPostMutation, retryPostPaymentMutation } from '../lib/graphql/payments';
+import { PublishPostDocument, RemovePostDocument, RetryPostPaymentDocument } from '../graphql/__generated__/graphql';
 import { PostStatus } from '../enums/post-status.enum';
 import { PostPaymentStatus } from '../enums/payment-status.enum';
 
@@ -21,7 +21,8 @@ interface PostActionsBarProps {
   isOwner: boolean;
   status?: PostStatus;
   paymentStatus?: PostPaymentStatus;
-  onChanged?: (postId: string) => void;
+  // The post's own page has nothing left to show after a delete; lists just drop the card.
+  navigateAfterDelete?: boolean;
 }
 
 export function PostActionsBar({
@@ -31,29 +32,37 @@ export function PostActionsBar({
   isOwner,
   status,
   paymentStatus,
-  onChanged,
+  navigateAfterDelete = false,
 }: PostActionsBarProps) {
-  const { token } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
+  const client = useApolloClient();
+  // Both return the post's new status/paymentStatus - Apollo merges them into the cached post.
+  const [publishPost] = useMutation(PublishPostDocument);
+  const [retryPostPayment] = useMutation(RetryPostPaymentDocument);
+  const [removePost] = useMutation(RemovePostDocument);
   const [shareOpen, setShareOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
-  const needsFirstPublish = status !== undefined && status !== PostStatus.PUBLISHED;
+  const needsFirstPublish = status !== undefined && status !== PostStatus.Published;
   const isFailedPayment = paymentStatus === PostPaymentStatus.Failed;
   const isPendingPayment = paymentStatus === PostPaymentStatus.Pending;
 
   async function handlePublishOrRetry() {
-    if (!token || isPublishing) return;
+    if (!user || isPublishing) {
+      return;
+    }
     setIsPublishing(true);
     setError(undefined);
     try {
-      const result = isFailedPayment
-        ? await retryPostPaymentMutation(token, postId)
-        : await publishPostMutation(token, postId);
-      if (result.checkoutUrl) {
-        await redirectToCheckout(result.checkoutUrl);
+      const variables = { postId };
+      const checkoutUrl = isFailedPayment
+        ? (await retryPostPayment({ variables })).data?.retryPostPayment.checkoutUrl
+        : (await publishPost({ variables })).data?.publishPost.checkoutUrl;
+      if (checkoutUrl) {
+        await redirectToCheckout(checkoutUrl);
       } else {
         navigate(paths.myPosts());
       }
@@ -66,19 +75,26 @@ export function PostActionsBar({
 
   async function handleDelete() {
     setConfirmOpen(false);
-    if (!token) return;
-    setError(undefined);
-    try {
-      await removePostMutation(token, postId);
-    } catch (deleteError) {
-      setError(errorMessage(deleteError, 'Could not delete the post.'));
+    if (!user) {
       return;
     }
-    if (onChanged) {
-      onChanged(postId);
-    } else {
+    setError(undefined);
+    try {
+      await removePost({ variables: { id: postId } });
+    } catch (deleteError) {
+      setError(errorMessage(deleteError, 'Could not delete the post.'));
+
+      return;
+    }
+    // Leave the post's own page first, so its query doesn't try to refetch the evicted post.
+    if (navigateAfterDelete) {
       navigate(paths.myPosts());
     }
+    // Evicting the post removes it from every cached list (feed pages, My Posts) at once - Apollo
+    // filters dangling references out of list fields - so nothing needs refetching.
+    const { cache } = client;
+    cache.evict({ id: cache.identify({ __typename: 'PostEntity', id: postId }) });
+    cache.gc();
   }
 
   return (

@@ -1,110 +1,93 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { createClient } from 'graphql-ws';
+import { useMutation, useQuery, useSubscription } from '@apollo/client/react';
 
 import {
-  CHAT_MESSAGE_ADDED_SUBSCRIPTION,
-  CHAT_ROOM_PRESENCE_SUBSCRIPTION,
-  adminBroadcastChatV2Mutation,
-  sendChatMessageV2Mutation,
-  type ChatPresenceEvent,
-} from '../lib/graphql/chat-v2';
-import type { ChatMessageEntity, ChatRoomEntity } from '../lib/types';
+  AdminBroadcastChatDocument,
+  ChatMessageAddedDocument,
+  ChatRoomMessagesDocument,
+  ChatRoomPresenceDocument,
+  SendChatMessageDocument,
+} from '../graphql/__generated__/graphql';
+import { ChatPresenceEventType } from '../enums/chat-presence-event-type.enum';
+import { useWsConnected } from '../lib/apollo/ws-status';
+import { errorMessage } from '../lib/error-message';
+import type { ChatRoomEntity } from '../lib/types';
 import { Button } from './Button';
 import { Card } from './Card';
+import { PageSkeleton } from './PageStatus';
 
 interface ChatWindowV2Props {
-  graphqlWsUrl: string;
-  token: string;
   room: ChatRoomEntity;
-  messages: ChatMessageEntity[];
   currentUserId: string;
   isAdmin: boolean;
 }
 
-// Same UI as ChatWindow, but real-time updates arrive over GraphQL subscriptions (graphql-ws)
-// instead of Socket.IO. Sending/broadcasting are plain GraphQL mutations over HTTP - the new
-// message then comes back to every subscriber (including the sender) via `chatMessageAdded`.
-export function ChatWindowV2({
-  graphqlWsUrl,
-  token,
-  room,
-  messages: initialMessages,
-  currentUserId,
-  isAdmin,
-}: ChatWindowV2Props) {
+// Same UI as ChatWindow, but real-time updates arrive over GraphQL subscriptions (Apollo's
+// GraphQLWsLink over graphql-ws) instead of Socket.IO. Sending/broadcasting are plain GraphQL
+// mutations over HTTP - the new message then comes back to every subscriber (including the sender)
+// via `chatMessageAdded`.
+export function ChatWindowV2({ room, currentUserId, isAdmin }: ChatWindowV2Props) {
   const otherParticipant = room.isDirect
     ? room.participants.find((participant) => participant.id !== currentUserId)
     : undefined;
   const displayName = otherParticipant?.name ?? room.name;
 
-  const [messages, setMessages] = useState<ChatMessageEntity[]>(initialMessages);
-  const [connected, setConnected] = useState(false);
-  const [presence, setPresence] = useState<string | null>(null);
+  const connected = useWsConnected();
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
   const [broadcastDraft, setBroadcastDraft] = useState('');
-  const [broadcasting, setBroadcasting] = useState(false);
 
-  // One effect owns the whole connection: create the client, subscribe to the room, and dispose of
-  // everything together. The window is keyed by room (see ChatV2RoomPage), and the handlers only
-  // call state setters, so there are no changing callbacks to keep in refs.
-  useEffect(() => {
-    const client = createClient({
-      url: graphqlWsUrl,
-      connectionParams: () => ({ authorization: `Bearer ${token}` }),
-      on: {
-        connected: () => setConnected(true),
-        closed: () => setConnected(false),
-      },
-    });
-    const handleSubscriptionError = (err: unknown) =>
-      setError(err instanceof Error ? err.message : 'Subscription error.');
+  // The history query is the single source of the message list; the subscription below appends to
+  // its cached result, so the list re-renders from the cache.
+  const {
+    data: messagesData,
+    error: messagesError,
+    subscribeToMore,
+  } = useQuery(ChatRoomMessagesDocument, {
+    variables: { roomId: room.id },
+    fetchPolicy: 'cache-and-network',
+  });
+  const messages = messagesData?.chatRoomMessages;
 
-    const unsubscribeMessages = client.subscribe<{
-      chatMessageAdded: Omit<ChatMessageEntity, 'attachments'>;
-    }>(
-      {
-        query: CHAT_MESSAGE_ADDED_SUBSCRIPTION,
+  useEffect(
+    () =>
+      subscribeToMore({
+        document: ChatMessageAddedDocument,
         variables: { roomId: room.id },
-      },
-      {
-        next: ({ data }) => {
-          if (data) {
-            setMessages((prev) => [...prev, { ...data.chatMessageAdded, attachments: [] }]);
-          }
-        },
-        error: handleSubscriptionError,
-        complete: () => {},
-      },
-    );
-
-    const unsubscribePresence = client.subscribe<{
-      chatRoomPresence: ChatPresenceEvent;
-    }>(
-      {
-        query: CHAT_ROOM_PRESENCE_SUBSCRIPTION,
-        variables: { roomId: room.id },
-      },
-      {
-        next: ({ data }) => {
-          if (!data) {
+        // Returning nothing leaves the cached list untouched.
+        updateQuery: (_unsafePrevious, { complete, previousData, subscriptionData }) => {
+          const added = subscriptionData.data?.chatMessageAdded;
+          if (!complete || !added) {
             return;
           }
-          const { type, userName } = data.chatRoomPresence;
-          setPresence(`${userName} ${type === 'JOINED' ? 'joined' : 'left'} the room`);
-        },
-        error: handleSubscriptionError,
-        complete: () => {},
-      },
-    );
+          // A reconnect can replay a message the history already holds.
+          if (previousData.chatRoomMessages.some((message) => message.id === added.id)) {
+            return;
+          }
 
-    return () => {
-      unsubscribeMessages();
-      unsubscribePresence();
-      void client.dispose();
-    };
-  }, [graphqlWsUrl, token, room.id]);
+          return { ...previousData, chatRoomMessages: [...previousData.chatRoomMessages, added] };
+        },
+        onError: (subscriptionError) => setError(errorMessage(subscriptionError, 'Subscription error.')),
+      }),
+    [subscribeToMore, room.id],
+  );
+
+  // Presence events aren't stored anywhere - `useSubscription` just exposes the latest one.
+  const { data: presenceData, error: presenceError } = useSubscription(ChatRoomPresenceDocument, {
+    variables: { roomId: room.id },
+  });
+  const presenceEvent = presenceData?.chatRoomPresence;
+  const presence = presenceEvent
+    ? `${presenceEvent.userName} ${presenceEvent.type === ChatPresenceEventType.Joined ? 'joined' : 'left'} the room`
+    : null;
+
+  const [sendChatMessage, { loading: sending }] = useMutation(SendChatMessageDocument);
+  const [adminBroadcastChat, { loading: broadcasting }] = useMutation(AdminBroadcastChatDocument);
+
+  const shownError =
+    error ??
+    (messagesError && errorMessage(messagesError, 'Could not load messages.')) ??
+    (presenceError && errorMessage(presenceError, 'Subscription error.'));
 
   async function handleSendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -114,14 +97,11 @@ export function ChatWindowV2({
     }
 
     setError(null);
-    setSending(true);
     try {
-      await sendChatMessageV2Mutation(token, room.id, message);
+      await sendChatMessage({ variables: { input: { roomId: room.id, message } } });
       setDraft('');
     } catch (sendError) {
-      setError(sendError instanceof Error ? sendError.message : 'Could not send the message.');
-    } finally {
-      setSending(false);
+      setError(errorMessage(sendError, 'Could not send the message.'));
     }
   }
 
@@ -133,14 +113,11 @@ export function ChatWindowV2({
     }
 
     setError(null);
-    setBroadcasting(true);
     try {
-      await adminBroadcastChatV2Mutation(token, message);
+      await adminBroadcastChat({ variables: { message } });
       setBroadcastDraft('');
     } catch (broadcastError) {
-      setError(broadcastError instanceof Error ? broadcastError.message : 'Could not send the broadcast.');
-    } finally {
-      setBroadcasting(false);
+      setError(errorMessage(broadcastError, 'Could not send the broadcast.'));
     }
   }
 
@@ -166,14 +143,17 @@ export function ChatWindowV2({
       </div>
 
       {presence && <p className="text-xs text-slate-400 shrink-0">{presence}</p>}
-      {error && <p className="text-sm text-red-600 shrink-0">{error}</p>}
+      {shownError && <p className="text-sm text-red-600 shrink-0">{shownError}</p>}
 
       <Card className="p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
-        {messages.length === 0 ? (
+        {!messages ? (
+          <PageSkeleton />
+        ) : messages.length === 0 ? (
           <p className="text-slate-400 text-sm m-auto">No messages yet. Say hello!</p>
         ) : (
           messages.map((message) => {
             const isOwn = message.userId === currentUserId;
+
             return (
               <div key={message.id} className={`cv-auto-sm flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
                 <div

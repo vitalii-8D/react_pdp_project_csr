@@ -26,17 +26,9 @@ const PAYMENT_STATUS_LABEL: Record<PostPaymentStatus, string> = {
   [PostPaymentStatus.NotRequired]: '',
 };
 
-// Memoized: feeds append pages with `setItems(prev => [...prev, ...more])`, which keeps existing
-// `post` objects (and the parents' `useCallback` handlers) stable - so already-rendered cards skip.
-export const PostCard = memo(function PostCard({
-  post,
-  currentUserId,
-  onPostChanged,
-}: {
-  post: PostEntity;
-  currentUserId?: string;
-  onPostChanged?: () => void;
-}) {
+// Memoized: Apollo keeps unchanged cached objects referentially stable when a page is appended
+// (`fetchMore`), so already-rendered cards skip re-rendering.
+export const PostCard = memo(function PostCard({ post, currentUserId }: { post: PostEntity; currentUserId?: string }) {
   const isOwner = post.author.id === currentUserId;
   const coverImage = post.openGraphMetadata?.image;
   const showPaymentBadge = isOwner && post.paymentStatus !== PostPaymentStatus.NotRequired;
@@ -95,7 +87,6 @@ export const PostCard = memo(function PostCard({
         isOwner={isOwner}
         status={post.status}
         paymentStatus={post.paymentStatus}
-        onChanged={onPostChanged}
       />
     </Card>
   );

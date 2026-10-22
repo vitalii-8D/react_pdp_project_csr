@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom';
+import { useQuery } from '@apollo/client/react';
 
-import { myPostsQuery } from '../lib/graphql/posts';
+import { MyPostsDocument } from '../graphql/__generated__/graphql';
+import { errorMessage } from '../lib/error-message';
 import { paths } from '../lib/paths';
 import { PostCard } from '../components/PostCard';
 import { Icons } from '../components/Icons';
@@ -8,15 +10,14 @@ import { Card } from '../components/Card';
 import { buttonStyles } from '../components/Button';
 import { ErrorMessage, PageSkeleton } from '../components/PageStatus';
 import { useAuth } from '../context/AuthContext';
-import { useQuery } from '../hooks/useQuery';
 
 export default function MyPostsPage() {
-  const { token, user } = useAuth();
-  const {
-    data: posts,
-    error,
-    refetch: refetchPosts,
-  } = useQuery(token ? 'my-posts' : null, () => myPostsQuery(token ?? ''));
+  const { user } = useAuth();
+  // `cache-and-network`: show the cached list straight away (e.g. after creating a post) and
+  // refresh it, since posts' payment status can change server-side via the Stripe webhook.
+  const { data, error: queryError } = useQuery(MyPostsDocument, { fetchPolicy: 'cache-and-network' });
+  const posts = data?.me.posts;
+  const error = queryError && errorMessage(queryError, 'Could not load your posts.');
 
   return (
     <div className="space-y-6">
@@ -45,7 +46,7 @@ export default function MyPostsPage() {
       ) : (
         <div className="space-y-6">
           {posts.map((post) => (
-            <PostCard key={post.id} post={post} currentUserId={user?.id} onPostChanged={refetchPosts} />
+            <PostCard key={post.id} post={post} currentUserId={user?.id} />
           ))}
         </div>
       )}

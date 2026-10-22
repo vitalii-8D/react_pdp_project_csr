@@ -31,6 +31,7 @@ export async function geocodeSearch(q: string): Promise<AddressSuggestion[]> {
   }
 
   const results = (await response.json()) as NominatimResult[];
+
   return results.map((result) => ({
     label: result.display_name,
     city: result.address?.city ?? result.address?.town ?? result.address?.village ?? result.display_name,

@@ -33,6 +33,7 @@ export function Modal({ open, onClose, role = 'dialog', ariaLabelledBy, classNam
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         handleEscape();
+
         return;
       }
       if (event.key !== 'Tab' || !panel) {
@@ -55,6 +56,7 @@ export function Modal({ open, onClose, role = 'dialog', ariaLabelledBy, classNam
     };
 
     document.addEventListener('keydown', handleKeyDown);
+
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
       previouslyFocused.current?.focus();

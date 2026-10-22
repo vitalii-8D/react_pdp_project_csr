@@ -1,34 +1,22 @@
+import { skipToken, useQuery } from '@apollo/client/react';
+
 import { useAuth } from '../context/AuthContext';
-import { chatRoomQuery } from '../lib/graphql/chat';
+import { ChatRoomDocument } from '../graphql/__generated__/graphql';
 import { UserRole } from '../enums/user-role.enum';
-import { useQuery } from './useQuery';
-import type { ChatMessageEntity } from '../lib/types';
+import { errorMessage } from '../lib/error-message';
 
-type LoadMessages = (token: string, roomId: string) => Promise<ChatMessageEntity[]>;
-
-const NO_MESSAGES: ChatMessageEntity[] = [];
-
-// Shared by ChatRoomPage and ChatV2RoomPage: loading the room and its history is identical for
-// both transports, except for which messages query runs (Chat V2's omits attachments).
-//
-// History always comes from this HTTP query, including for Socket.IO chat: the socket's
-// `joinedRoom` payload also carries messages, but the backend loads them without attachments.
-export function useChatRoom(roomId: string | undefined, loadMessages: LoadMessages) {
+// Shared by ChatRoomPage and ChatV2RoomPage: the room itself and the viewer's identity. Each
+// transport loads its own message history (Socket.IO chat once via HTTP, Chat V2 as a live query
+// kept current by a subscription).
+export function useChatRoom(roomId: string | undefined) {
   const { token, user } = useAuth();
-
-  // Messages are loaded together with the room so the chat window mounts with its history
-  // already in place - it only reads `messages` as initial state. Switching rooms changes the key,
-  // which drops any response still in flight for the previous room.
-  const { data, error } = useQuery(token && roomId ? `chat-room:${roomId}` : null, () =>
-    Promise.all([chatRoomQuery(token ?? '', roomId ?? ''), loadMessages(token ?? '', roomId ?? '')]),
-  );
+  const { data, error } = useQuery(ChatRoomDocument, roomId ? { variables: { id: roomId } } : skipToken);
 
   return {
     token,
-    room: data?.[0] ?? null,
-    messages: data?.[1] ?? NO_MESSAGES,
-    error,
+    room: data?.chatRoom ?? null,
+    error: error && errorMessage(error, 'Could not load the chat room.'),
     currentUserId: user?.id,
-    isAdmin: user?.role === UserRole.ADMIN,
+    isAdmin: user?.role === UserRole.Admin,
   };
 }
